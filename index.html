@@ -79,7 +79,7 @@ label{font-size:12px;color:#63716b;display:block;margin:4px 0 5px}
  const KEY='fryserlager-pwa-v1';
  let state={freezers:['Fryser 1'],items:[]};
  try{const saved=JSON.parse(localStorage.getItem(KEY));if(saved&&Array.isArray(saved.freezers)&&Array.isArray(saved.items))state=saved}catch(e){}
- let stream=null,codeReader=null,scanning=false;
+ let codeReader=null,scanControls=null,scanning=false;
  const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
  function persist(){try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){$('status').textContent='Kunne ikke gemme data på enheden.'}}
  function setup(){
@@ -108,30 +108,54 @@ label{font-size:12px;color:#63716b;display:block;margin:4px 0 5px}
  }
  async function stopCamera(){
   scanning=false;
+  try{if(scanControls)scanControls.stop()}catch(e){}
   try{if(codeReader)codeReader.reset()}catch(e){}
-  codeReader=null;
-  if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;$('video').srcObject=null;$('cameraBox').style.display='none';
+  scanControls=null;codeReader=null;
+  const video=$('video');
+  if(video.srcObject){video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;}
+  $('cameraBox').style.display='none';
  }
  $('scanBtn').onclick=async()=>{
-  if(!window.ZXing || !ZXing.BrowserMultiFormatReader){$('status').textContent='Stregkodescanneren kunne ikke indlæses. Kontrollér internetforbindelsen, og prøv igen.';return}
+  if(!window.ZXing || !ZXing.BrowserMultiFormatReader){$('status').textContent='Stregkodescanneren kunne ikke indlæses. Kontrollér internetforbindelsen, og genindlæs siden.';return}
   if(!navigator.mediaDevices?.getUserMedia){$('status').textContent='Kamera kræver en sikker HTTPS-forbindelse. Åbn appen via GitHub Pages i Safari.';return}
   try{
-   $('cameraBox').style.display='block';$('cameraStatus').textContent='Åbner kameraet…';
-   codeReader=new ZXing.BrowserMultiFormatReader();scanning=true;
-   await codeReader.decodeFromVideoDevice(undefined,$('video'),(result,err,controls)=>{
-    if(!scanning)return;
-    if(result){
-     const code=result.getText();$('barcode').value=code;
-     const known=state.items.find(x=>x.barcode===code);
-     if(known){$('name').value=known.name;$('status').textContent='✓ Kendt vare: '+known.name+'. Vælg fryser og antal.'}
-     else{$('name').value='';$('status').textContent='Ny stregkode. Skriv produktnavnet første gang.'}
-     stopCamera();$('name').focus();
-    } else if(err && !(err instanceof ZXing.NotFoundException)) {
-     $('cameraStatus').textContent='Hold stregkoden tydeligt foran kameraet.';
+   $('cameraBox').style.display='block';$('cameraStatus').textContent='Starter stregkodescanner…';
+   const video=$('video');video.setAttribute('playsinline','');video.setAttribute('autoplay','');video.muted=true;
+   const hints=new Map();
+   if(ZXing.DecodeHintType && ZXing.BarcodeFormat){
+    hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[
+     ZXing.BarcodeFormat.EAN_13,ZXing.BarcodeFormat.EAN_8,
+     ZXing.BarcodeFormat.UPC_A,ZXing.BarcodeFormat.UPC_E,
+     ZXing.BarcodeFormat.CODE_128,ZXing.BarcodeFormat.CODE_39,
+     ZXing.BarcodeFormat.ITF
+    ]);
+   }
+   codeReader=new ZXing.BrowserMultiFormatReader(hints,250);
+   scanning=true;
+   $('cameraStatus').textContent='Scanner aktiv – hold stregkoden skarpt og vandret i billedet.';
+   scanControls=await codeReader.decodeFromConstraints(
+    {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}},
+    video,
+    (result,err)=>{
+     if(!scanning)return;
+     if(result){
+      const code=result.getText();$('barcode').value=code;
+      const known=state.items.find(x=>x.barcode===code);
+      if(known){$('name').value=known.name;$('status').textContent='✓ Kendt vare: '+known.name+'. Vælg fryser og antal.'}
+      else{$('name').value='';$('status').textContent='Ny stregkode. Skriv produktnavnet første gang.'}
+      stopCamera();$('name').focus();
+     } else if(err && !(err instanceof ZXing.NotFoundException)) {
+      $('cameraStatus').textContent='Kan ikke aflæse endnu. Hold stregkoden skarp, tættere på og med godt lys.';
+     }
     }
-   });
-   $('cameraStatus').textContent='Ret kameraet mod stregkoden. Brug bagsidens kamera.';
-  }catch(e){$('status').textContent='Kameraet kunne ikke åbnes. Giv Safari adgang til kameraet, og kontrollér at siden bruger HTTPS.';await stopCamera()}
+   );
+   if(video.paused) await video.play();
+  }catch(e){
+   console.error('Scannerfejl:',e);
+   $('status').textContent='Scanneren kunne ikke starte. Luk kameraet, genindlæs siden og prøv igen.';
+   await stopCamera();
+  }
  };
  $('stopBtn').onclick=stopCamera;
  $('manualBtn').onclick=()=>{$('barcode').value='';$('name').focus();$('status').textContent='Du kan registrere en vare uden stregkode.'};
