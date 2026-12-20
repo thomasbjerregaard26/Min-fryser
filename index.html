@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#176b58">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Fryserlager">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>Mit fryserlager</title>
+<script src="https://unpkg.com/@zxing/library@0.21.3/umd/index.min.js"></script>
+<style>
+:root{font-family:system-ui,-apple-system,sans-serif;color:#17231f;background:#f3f6f4}
+*{box-sizing:border-box}body{margin:0;padding:18px 14px 40px;max-width:680px;margin-inline:auto}
+header{display:flex;justify-content:space-between;align-items:center;margin:8px 0 18px}
+h1{font-size:24px;margin:0}h2{font-size:17px;margin:0 0 12px}
+.sub{font-size:13px;color:#63716b;margin-top:4px}
+.card{background:white;border:1px solid #dce5df;border-radius:16px;padding:15px;margin:12px 0;box-shadow:0 2px 8px #18352a0a}
+.stats{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stat{background:#e8f1ec;border-radius:13px;padding:12px}.stat b{display:block;font-size:25px}
+button,input,select{font:inherit;border-radius:10px;padding:12px;border:1px solid #ccd9d1;width:100%;background:white;color:#17231f}
+button{font-weight:650;cursor:pointer}.primary{background:#176b58;color:white;border-color:#176b58}.secondary{background:#edf3ef}
+.actions{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:9px}
+label{font-size:12px;color:#63716b;display:block;margin:4px 0 5px}
+.item{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0;border-bottom:1px solid #e8eeea}
+.item:last-child{border:0}.itemname{font-weight:650;overflow-wrap:anywhere}.meta{font-size:12px;color:#63716b;margin-top:3px}
+.itembuttons{display:flex;flex-direction:column;gap:6px;min-width:94px}.itembuttons button{padding:8px;font-size:12px}
+.pill{display:inline-block;background:#e8f1ec;border-radius:99px;padding:7px 10px;font-size:12px;margin:3px}
+#cameraBox{display:none}video{width:100%;border-radius:12px;background:#111;max-height:260px}
+.notice{font-size:12px;color:#63716b;line-height:1.45}.status{font-size:13px;color:#176b58;min-height:18px;margin-top:8px}
+.empty{text-align:center;color:#63716b;padding:20px 4px;font-size:14px}
+</style>
+</head>
+<body>
+<header><div><h1>❄️ Mit fryserlager</h1><div class="sub">Hold styr på dine frostvarer</div></div><span class="pill" id="totalPill">0 stk.</span></header>
+<div class="stats">
+ <div class="stat"><span class="sub">Varetyper</span><b id="typeCount">0</b></div>
+ <div class="stat"><span class="sub">Varer i alt</span><b id="qtyCount">0</b></div>
+</div>
+<section class="card">
+ <h2>Tilføj vare</h2>
+ <div class="actions">
+  <button class="primary" id="scanBtn">▦ Scan stregkode</button>
+  <button class="secondary" id="manualBtn">✎ Manuel vare</button>
+ </div>
+ <div id="cameraBox" style="margin-top:12px">
+  <video id="video" autoplay muted playsinline></video>
+  <div class="notice" id="cameraStatus">Hold stregkoden foran kameraet.</div>
+  <button class="secondary" id="stopBtn" style="margin-top:8px">Luk kamera</button>
+ </div>
+ <div style="margin-top:13px"><label for="name">Varenavn</label><input id="name" placeholder="Fx hakket oksekød"></div>
+ <div style="margin-top:9px"><label for="barcode">Stregkode (udfyldes ved scanning)</label><input id="barcode" inputmode="numeric" placeholder="Valgfri"></div>
+ <div class="fields" style="margin-top:9px">
+  <div><label for="qty">Antal</label><input id="qty" type="number" min="1" step="1" value="1"></div>
+  <div><label for="freezer">Fryser</label><select id="freezer"></select></div>
+ </div>
+ <button class="primary" id="addBtn" style="margin-top:12px">+ Læg på frost</button>
+ <div class="status" id="status" role="status"></div>
+ <p class="notice">Første gang du scanner en ny vare, skal du selv skrive produktnavnet. Næste gang genkendes den gemte stregkode.</p>
+</section>
+<section class="card">
+ <h2>Mine frysere</h2>
+ <div id="freezerChips"></div>
+ <button class="secondary" id="newFreezer" style="margin-top:9px">+ Tilføj fryser</button>
+</section>
+<section class="card">
+ <h2>Indhold i fryseren</h2>
+ <input id="search" placeholder="⌕  Søg efter fx kylling eller brød" aria-label="Søg i fryserlager">
+ <select id="filter" style="margin-top:9px"><option value="all">Alle frysere</option></select>
+ <div id="inventory"></div>
+</section>
+<p class="notice" style="text-align:center">Data gemmes på denne enhed. Hvis I vil dele samme lager mellem flere telefoner, skal vi senere tilføje en fælles online database.</p>
+<script>
+(() => {
+ const $=id=>document.getElementById(id);
+ const KEY='fryserlager-pwa-v1';
+ let state={freezers:['Fryser 1'],items:[]};
+ try{const saved=JSON.parse(localStorage.getItem(KEY));if(saved&&Array.isArray(saved.freezers)&&Array.isArray(saved.items))state=saved}catch(e){}
+ let codeReader=null,scanControls=null,scanning=false;
+ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+ function persist(){try{localStorage.setItem(KEY,JSON.stringify(state))}catch(e){$('status').textContent='Kunne ikke gemme data på enheden.'}}
+ function setup(){
+  $('freezer').innerHTML=state.freezers.map(f=>`<option>${esc(f)}</option>`).join('');
+  $('filter').innerHTML='<option value="all">Alle frysere</option>'+state.freezers.map(f=>`<option value="${esc(f)}">${esc(f)}</option>`).join('');
+  $('freezerChips').innerHTML=state.freezers.map(f=>`<span class="pill">${esc(f)}</span>`).join('');
+ }
+ function render(){
+  const q=$('search').value.trim().toLocaleLowerCase('da'),f=$('filter').value;
+  const found=state.items.filter(x=>x.name.toLocaleLowerCase('da').includes(q)&&(f==='all'||x.freezer===f));
+  $('inventory').innerHTML=found.length?found.map(x=>`<div class="item"><div style="min-width:0"><div class="itemname">${esc(x.name)}</div><div class="meta">${esc(x.freezer)} · ${x.qty} stk.</div>${x.barcode?`<div class="meta">Stregkode: ${esc(x.barcode)}</div>`:''}</div><div class="itembuttons"><button class="secondary" data-minus="${esc(x.id)}">− Tag op</button><button class="secondary" data-delete="${esc(x.id)}">Fjern alt</button></div></div>`).join(''):'<div class="empty">Ingen varer fundet.</div>';
+  const total=state.items.reduce((n,x)=>n+x.qty,0);
+  $('typeCount').textContent=state.items.length;$('qtyCount').textContent=total;$('totalPill').textContent=total+' stk.';
+ }
+ function addItem(){
+  const name=$('name').value.trim(),barcode=$('barcode').value.trim(),qty=Math.floor(Number($('qty').value)),freezer=$('freezer').value;
+  if(!name||!Number.isFinite(qty)||qty<1){$('status').textContent='Skriv et varenavn og et antal på mindst 1.';return}
+  if(barcode){
+   const same=state.items.find(x=>x.barcode===barcode);
+   if(same&&same.name.toLocaleLowerCase('da')!==name.toLocaleLowerCase('da')){$('status').textContent='Stregkoden er allerede gemt med navnet '+same.name+'.';return}
+  }
+  let existing=barcode?state.items.find(x=>x.barcode===barcode&&x.freezer===freezer):state.items.find(x=>!x.barcode&&x.name.toLocaleLowerCase('da')===name.toLocaleLowerCase('da')&&x.freezer===freezer);
+  if(existing)existing.qty+=qty;
+  else state.items.push({id:Date.now().toString()+Math.random().toString(16).slice(2),name,barcode,qty,freezer});
+  persist();render();$('name').value='';$('barcode').value='';$('qty').value=1;$('status').textContent='✓ Varen er lagt på frost.';
+ }
+ async function stopCamera(){
+  scanning=false;
+  try{if(scanControls)scanControls.stop()}catch(e){}
+  try{if(codeReader)codeReader.reset()}catch(e){}
+  scanControls=null;codeReader=null;
+  const video=$('video');
+  if(video.srcObject){video.srcObject.getTracks().forEach(t=>t.stop());video.srcObject=null;}
+  $('cameraBox').style.display='none';
+ }
+ $('scanBtn').onclick=async()=>{
+  if(!window.ZXing || !ZXing.BrowserMultiFormatReader){$('status').textContent='Stregkodescanneren kunne ikke indlæses. Kontrollér internetforbindelsen, og genindlæs siden.';return}
+  if(!navigator.mediaDevices?.getUserMedia){$('status').textContent='Kamera kræver en sikker HTTPS-forbindelse. Åbn appen via GitHub Pages i Safari.';return}
+  try{
+   $('cameraBox').style.display='block';$('cameraStatus').textContent='Starter stregkodescanner…';
+   const video=$('video');video.setAttribute('playsinline','');video.setAttribute('autoplay','');video.muted=true;
+   const hints=new Map();
+   if(ZXing.DecodeHintType && ZXing.BarcodeFormat){
+    hints.set(ZXing.DecodeHintType.TRY_HARDER,true);
+    hints.set(ZXing.DecodeHintType.POSSIBLE_FORMATS,[
+     ZXing.BarcodeFormat.EAN_13,ZXing.BarcodeFormat.EAN_8,
+     ZXing.BarcodeFormat.UPC_A,ZXing.BarcodeFormat.UPC_E,
+     ZXing.BarcodeFormat.CODE_128,ZXing.BarcodeFormat.CODE_39,
+     ZXing.BarcodeFormat.ITF
+    ]);
+   }
+   codeReader=new ZXing.BrowserMultiFormatReader(hints,250);
+   scanning=true;
+   $('cameraStatus').textContent='Scanner aktiv – hold stregkoden skarpt og vandret i billedet.';
+   scanControls=await codeReader.decodeFromConstraints(
+    {audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:1280},height:{ideal:720}}},
+    video,
+    (result,err)=>{
+     if(!scanning)return;
+     if(result){
+      const code=result.getText();$('barcode').value=code;
+      const known=state.items.find(x=>x.barcode===code);
+      if(known){$('name').value=known.name;$('status').textContent='✓ Kendt vare: '+known.name+'. Vælg fryser og antal.'}
+      else{$('name').value='';$('status').textContent='Ny stregkode. Skriv produktnavnet første gang.'}
+      stopCamera();$('name').focus();
+     } else if(err && !(err instanceof ZXing.NotFoundException)) {
+      $('cameraStatus').textContent='Kan ikke aflæse endnu. Hold stregkoden skarp, tættere på og med godt lys.';
+     }
+    }
+   );
+   if(video.paused) await video.play();
+  }catch(e){
+   console.error('Scannerfejl:',e);
+   $('status').textContent='Scanneren kunne ikke starte. Luk kameraet, genindlæs siden og prøv igen.';
+   await stopCamera();
+  }
+ };
+ $('stopBtn').onclick=stopCamera;
+ $('manualBtn').onclick=()=>{$('barcode').value='';$('name').focus();$('status').textContent='Du kan registrere en vare uden stregkode.'};
+ $('addBtn').onclick=addItem;
+ $('newFreezer').onclick=()=>{const name=prompt('Hvad skal fryseren hedde?');if(name&&name.trim()&&!state.freezers.includes(name.trim())){state.freezers.push(name.trim());persist();setup();render()}};
+ $('search').oninput=render;$('filter').onchange=render;
+ $('inventory').onclick=e=>{
+  const b=e.target.closest('button');if(!b)return;
+  const x=state.items.find(i=>i.id===b.dataset.minus||i.id===b.dataset.delete);if(!x)return;
+  if(b.dataset.minus){x.qty--;if(x.qty<=0)state.items=state.items.filter(i=>i!==x)}
+  else state.items=state.items.filter(i=>i!==x);
+  persist();render();
+ };
+ setup();render();
+ if('serviceWorker'in navigator && location.protocol!=='file:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
+})();
+</script>
+</body></html>
