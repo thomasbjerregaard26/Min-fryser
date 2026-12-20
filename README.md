@@ -1,0 +1,2 @@
+# Min-fryser
+Mitfryserlager
